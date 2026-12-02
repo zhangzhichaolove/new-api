@@ -15,6 +15,26 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// ClientRelayError projects a failed attempt into the client's model namespace.
+// The original remains available to retry rules, logs and administrators.
+func ClientRelayError(err *types.NewAPIError, info *relaycommon.RelayInfo) *types.NewAPIError {
+	requestedModel, upstreamModel := info.GetOriginModelName(), info.GetUpstreamModelName()
+	if err == nil || requestedModel == "" || upstreamModel == "" || requestedModel == upstreamModel {
+		return err
+	}
+	clientErr := *err
+	clientErr.SetMessage(common.ModelErrorForClient(err.Error(), requestedModel, upstreamModel))
+	switch detail := err.RelayError.(type) {
+	case types.OpenAIError:
+		detail.Message = common.ModelErrorForClient(detail.Message, requestedModel, upstreamModel)
+		clientErr.RelayError = detail
+	case types.ClaudeError:
+		detail.Message = common.ModelErrorForClient(detail.Message, requestedModel, upstreamModel)
+		clientErr.RelayError = detail
+	}
+	return &clientErr
+}
+
 // DecideRelayRetry is the single retry decision for relay attempts. The reason
 // is recorded in the request policy decision events of the log details.
 func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) PolicyDecision {
@@ -94,6 +114,11 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 	other.SetPublic("error_type", err.GetErrorType())
 	other.SetPublic("error_code", err.GetErrorCode())
 	other.SetPublic("status_code", err.StatusCode)
+	if upstreamModel := relayInfo.GetUpstreamModelName(); upstreamModel != "" && upstreamModel != modelName {
+		// Keep the failed attempt's mapping even when no response model arrived.
+		other.SetPublic("is_model_mapped", true)
+		other.SetPublic("upstream_model_name", upstreamModel)
+	}
 	AppendRelayLogAdminInfo(c, relayInfo, other)
 	appendRequestPluginRecord(relayInfo, other)
 	AppendResponseModelLogInfo(relayInfo, other)

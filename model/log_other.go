@@ -226,6 +226,26 @@ func normalizeLegacyRejectReason(values map[string]json.RawMessage) bool {
 	return true
 }
 
+func formatUserLog(log *Log) {
+	log.ChannelName = ""
+	if log.Type == LogTypeError && log.Content != "" {
+		var routing struct {
+			UpstreamModelName string `json:"upstream_model_name"`
+			ResponseModel     struct {
+				UpstreamModel string `json:"upstream_model"`
+			} `json:"response_model"`
+		}
+		if common.UnmarshalJsonStr(log.Other, &routing) == nil {
+			upstreamModel := routing.UpstreamModelName
+			if upstreamModel == "" {
+				upstreamModel = routing.ResponseModel.UpstreamModel
+			}
+			log.Content = common.ModelErrorForClient(log.Content, log.ModelName, upstreamModel)
+		}
+	}
+	log.Other = formatLogOtherJSON(log.Other, logOtherVisibilityUser, log.ModelName)
+}
+
 // formatLogOtherJSON applies the role projection while keeping untouched JSON
 // values as RawMessage. This preserves integers larger than JavaScript's safe
 // range instead of round-tripping them through float64.

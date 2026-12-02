@@ -1,6 +1,10 @@
 package common
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
 
 var (
 	// OpenAIResponseOnlyModels is a list of models that are only available for OpenAI responses.
@@ -55,4 +59,60 @@ func IsImageGenerationModel(modelName string) bool {
 		}
 	}
 	return false
+}
+
+// ModelErrorForClient restores the requested model in an upstream error without
+// rewriting names that merely contain the upstream model as a substring.
+func ModelErrorForClient(message, requestedModel, upstreamModel string) string {
+	if requestedModel == "" || upstreamModel == "" || requestedModel == upstreamModel {
+		return message
+	}
+	var result strings.Builder
+	cursor, search := 0, 0
+	requestedAt := -1
+	if strings.Contains(requestedModel, upstreamModel) {
+		requestedAt = strings.Index(message, requestedModel)
+	}
+	for search < len(message) {
+		offset := strings.Index(message[search:], upstreamModel)
+		if offset < 0 {
+			break
+		}
+		start := search + offset
+		if requestedAt >= 0 && requestedAt <= start {
+			// An existing request alias must not be mapped a second time.
+			search = requestedAt + len(requestedModel)
+			requestedAt = strings.Index(message[search:], requestedModel)
+			if requestedAt >= 0 {
+				requestedAt += search
+			}
+			continue
+		}
+		end := start + len(upstreamModel)
+		search = end
+		before, _ := utf8.DecodeLastRuneInString(message[:start])
+		after, _ := utf8.DecodeRuneInString(message[end:])
+		if after == '.' {
+			// A sentence-ending dot is punctuation, but .1/.preview are model suffixes.
+			after, _ = utf8.DecodeRuneInString(strings.TrimLeft(message[end:], "."))
+		}
+		wholeModel := true
+		for _, adjacent := range [...]rune{before, after} {
+			if unicode.IsLetter(adjacent) || unicode.IsNumber(adjacent) || strings.ContainsRune("_.-", adjacent) {
+				wholeModel = false
+				break
+			}
+		}
+		if !wholeModel {
+			continue
+		}
+		result.WriteString(message[cursor:start])
+		result.WriteString(requestedModel)
+		cursor = end
+	}
+	if cursor == 0 {
+		return message
+	}
+	result.WriteString(message[cursor:])
+	return result.String()
 }
