@@ -286,7 +286,7 @@ func TestMappedRelayStreamErrorUsesRequestedModel(t *testing.T) {
 			require.NoError(t, helper.PingData(ctx))
 			apiErr := types.WithOpenAIError(types.OpenAIError{Message: "model=gpt-6-luna unavailable", Type: "upstream_error", Code: "auth_unavailable"}, http.StatusServiceUnavailable)
 			info := &relaycommon.RelayInfo{OriginModelName: "gpt-6-sol", ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-6-luna", IsModelMapped: true}}
-			writeRelayStreamError(ctx, format, service.ClientRelayError(apiErr, info))
+			helper.StreamErrorData(ctx, format, service.ClientRelayError(apiErr, info))
 			assert.Equal(t, "text/event-stream", recorder.Header().Get("Content-Type"))
 			assert.Contains(t, recorder.Body.String(), "model=gpt-6-sol unavailable")
 			assert.NotContains(t, recorder.Body.String(), "gpt-6-luna")
