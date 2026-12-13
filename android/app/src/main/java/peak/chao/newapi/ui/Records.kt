@@ -59,11 +59,11 @@ import peak.chao.newapi.data.*
     }
 }
 
-@Composable internal fun Logs(api: Gateway, site: Site) {
+@Composable internal fun Logs(api: Gateway, site: Site, user: Account, back: () -> Unit) {
     var filter by rememberSaveable { mutableIntStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
     var revision by remember { mutableIntStateOf(0) }
-    Header(str(R.string.logs)) { IconButton(onClick = { revision++ }) { Icon(Icons.Rounded.Refresh, str(R.string.refresh)) } }
+    Header(str(R.string.logs), back) { IconButton(onClick = { revision++ }) { Icon(Icons.Rounded.Refresh, str(R.string.refresh)) } }
     ScrollPage {
         SearchField(str(R.string.search_model), query) { query = it }
         Choices(listOf(str(R.string.all), str(R.string.consume), str(R.string.error), str(R.string.refund)), filter) { filter = it }
@@ -71,17 +71,15 @@ import peak.chao.newapi.data.*
             if (filter > 0) put("type", listOf(0, 2, 5, 6)[filter].toString())
             if (query.isNotBlank()) put("model_name", query)
         }
+        LogTools(api, site, user, false, params, revision)
         Records(api, CollectionKind.LOGS, revision, params) { LogRow(site, it) }
     }
 }
 
-@Composable internal fun LogRow(site: Site, item: JSONObject) {
+@Composable internal fun LogRow(site: Site, item: JSONObject, admin: Boolean = false) {
     var details by remember { mutableStateOf(false) }
     val kind = item.optInt("type")
-    val name = str(when (kind) {
-        1 -> R.string.topup; 2 -> R.string.consume; 3 -> R.string.management; 4 -> R.string.system
-        5 -> R.string.error; 6 -> R.string.refund; 7 -> R.string.login; else -> R.string.other
-    })
+    val name = str(logKindLabel(kind))
     val model = item.optString("model_name")
     val stamp = item.optLong("created_at")
     val qty = item.optLong("quota")
@@ -100,6 +98,13 @@ import peak.chao.newapi.data.*
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     PairLine(str(R.string.time), dateTime(stamp, "yyyy-MM-dd HH:mm:ss"))
                     PairLine(str(R.string.status), name)
+                    if (admin) for (key in listOf("username", "user_id", "group", "channel", "upstream_request_id", "ip")) {
+                        if (item.text(key).isNotBlank()) PairLine(fieldLabel(key), item.text(key))
+                    }
+                    if (admin) item.config("other")?.optJSONObject("admin_info")?.optJSONObject("quota_saturation")?.let { cap ->
+                        Text(str(R.string.quota_capped), color = colors.error)
+                        PairLine(cap.text("kind") + " · " + cap.text("op"), "${cap.text("original")} → ${cap.text("clamped")}")
+                    }
                     if (model.isNotBlank()) PairLine(str(R.string.model), model)
                     if (item.optString("token_name").isNotBlank()) PairLine(str(R.string.key), item.optString("token_name"))
                     PairLine(str(R.string.cost), cost)
@@ -127,4 +132,9 @@ internal fun logDescription(content: String): String {
             params?.opt(match.groupValues[1])?.toString() ?: match.value
         }
     }
+}
+
+internal fun logKindLabel(kind: Int) = when (kind) {
+    1 -> R.string.topup; 2 -> R.string.consume; 3 -> R.string.management; 4 -> R.string.system
+    5 -> R.string.error; 6 -> R.string.refund; 7 -> R.string.login; else -> R.string.other
 }

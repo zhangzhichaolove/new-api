@@ -46,7 +46,8 @@ class Server private constructor(val base: HttpUrl) {
 
 class Site(val name: String, val version: String, val passwordEnabled: Boolean,
            val encrypted: Boolean, val turnstile: Boolean, private val unit: Double,
-           private val currency: String, private val symbol: String, private val rate: Double) {
+           private val currency: String, private val symbol: String, private val rate: Double,
+           val navigation: Navigation, val logExport: Boolean = false, val logRangeDays: Int = 0) {
     fun amount(quota: Long): String {
         if (currency == "TOKENS") return "${number(quota)} Tokens"
         val value = quota / unit * rate
@@ -69,7 +70,8 @@ class Site(val name: String, val version: String, val passwordEnabled: Boolean,
             return Site(data.optString("system_name").ifBlank { "New API" }, data.optString("version"),
                 data.optBoolean("password_login_enabled", true), data.optBoolean("password_login_encryption_enabled"),
                 data.optBoolean("turnstile_check"), data.optDouble("quota_per_unit", 500000.0).takeIf { it.isFinite() && it > 0 } ?: 500000.0,
-                currency, symbol, rate.takeIf { it.isFinite() && it > 0 } ?: 1.0)
+                currency, symbol, rate.takeIf { it.isFinite() && it > 0 } ?: 1.0, Navigation(data),
+                flag(data.opt("log_export_enabled"), false), data.optInt("log_max_range_days"))
         }
     }
 }
@@ -84,11 +86,17 @@ class Account(data: JSONObject) {
     val quota = data.optLong("quota")
     val used = data.optLong("used_quota")
     val requests = data.optLong("request_count")
-    val admin = data.optInt("role") >= 10
+    val role = data.optInt("role")
+    val root = role == 100
+    val admin = role == 10 || root
+    private val permissions = data.optJSONObject("permissions")
+    private val grants = permissions?.optJSONObject("admin_permissions")
+    val sidebar = if (permissions?.optBoolean("sidebar_settings", true) == false) null else data.config("sidebar_modules")
+    fun can(resource: String, action: String) = root || (admin && grants?.optJSONObject(resource)?.opt(action) == true)
     init { if (id <= 0 || username.isBlank()) throw ApiError(Problem.RESPONSE) }
 }
 
-enum class Problem { RESPONSE, NETWORK, TLS, LOGIN, EXPIRED, CHALLENGE, RATE, PERMISSION, REQUEST, STORAGE, REDIRECT, TOO_LARGE }
+enum class Problem { CONFLICT, RESPONSE, NETWORK, TLS, LOGIN, EXPIRED, CHALLENGE, RATE, PERMISSION, REQUEST, STORAGE, REDIRECT, TOO_LARGE }
 class ApiError(val problem: Problem, val detail: String = "") : Exception(problem.name)
 class Challenge(val flow: String, val expiresAt: Long)
 class Renewal(val sid: String, val cookie: String)

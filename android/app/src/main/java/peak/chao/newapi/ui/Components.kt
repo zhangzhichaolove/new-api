@@ -51,8 +51,8 @@ internal val fieldShape = RoundedCornerShape(16.dp)
     Surface(modifier.fillMaxWidth(), shape = rounded, color = colors.surface) { Column(content = content) }
 }
 
-@Composable internal fun ScrollPage(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 26.dp),
+@Composable internal fun ScrollPage(scroll: androidx.compose.foundation.ScrollState = rememberScrollState(), content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 20.dp).padding(bottom = 26.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp), content = content)
 }
 
@@ -118,6 +118,7 @@ internal val fieldShape = RoundedCornerShape(16.dp)
 
 @Composable internal fun Failure(error: Throwable, retry: (() -> Unit)? = null) {
     val id = when ((error as? ApiError)?.problem) {
+        Problem.CONFLICT -> R.string.stale_record
         Problem.LOGIN -> R.string.login_error
         Problem.EXPIRED -> R.string.expired
         Problem.CHALLENGE -> R.string.challenge_error
@@ -145,17 +146,21 @@ internal val fieldShape = RoundedCornerShape(16.dp)
 }
 
 @Composable internal fun <T> Fetch(vararg keys: Any?, fetch: suspend () -> T, content: @Composable (T) -> Unit) {
-    var refresh by remember { mutableIntStateOf(0) }
-    val identity = keys.toList() + refresh
-    var result by remember(identity) { mutableStateOf<Result<T>?>(null) }
-    LaunchedEffect(identity) {
-        result = try { Result.success(fetch()) } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { Result.failure(e) }
-    }
-    val loaded = result
+    val result = remember(keys.toList()) { mutableStateOf<Result<T>?>(null) }
+    FetchResult(result, fetch, content)
+}
+
+@Composable internal fun <T> FetchResult(result: MutableState<Result<T>?>, fetch: suspend () -> T, content: @Composable (T) -> Unit) {
+    val loaded = result.value
     when {
-        loaded == null -> Box(Modifier.padding(24.dp)) { Loading() }
-        loaded.isFailure -> Box(Modifier.padding(16.dp)) { Failure(loaded.exceptionOrNull()!!) { refresh++ } }
+        loaded == null -> {
+            LaunchedEffect(result) {
+                result.value = try { Result.success(fetch()) } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { Result.failure(e) }
+            }
+            Box(Modifier.padding(24.dp)) { Loading() }
+        }
+        loaded.isFailure -> Box(Modifier.padding(16.dp)) { Failure(loaded.exceptionOrNull()!!) { result.value = null } }
         else -> content(loaded.getOrThrow())
     }
 }

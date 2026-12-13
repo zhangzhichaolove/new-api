@@ -185,6 +185,15 @@ class ConsoleModel(application: Application) : AndroidViewModel(application) {
         finally { reset(active.server); signedOutOffline = !revoked }
     }
 
+    suspend fun refreshSettings(active: Gateway) {
+        val metadata = active.status()
+        val user = active.account()
+        if (api === active && user.id == account?.id) {
+            site = metadata
+            account = user
+        }
+    }
+
     fun updateAccount(active: Gateway, user: Account) {
         if (active === api && user.id == account?.id) account = user
     }

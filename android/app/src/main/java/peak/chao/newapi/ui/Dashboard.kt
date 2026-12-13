@@ -67,13 +67,7 @@ import java.util.Calendar
                 }
             }
         }
-        val days = remember(revision) {
-            val calendar = Calendar.getInstance().apply {
-                set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-                add(Calendar.DATE, -6)
-            }
-            List(7) { (calendar.timeInMillis / 1000).also { calendar.add(Calendar.DATE, 1) } }
-        }
+        val days = remember(revision) { recentDays() }
         Fetch(revision, fetch = { api.usage(days.first(), System.currentTimeMillis() / 1000) }) { usage ->
             Panel { UsageChart(site, days, usage) }
             val ranked = remember(usage) {
@@ -103,7 +97,7 @@ import java.util.Calendar
     }
 }
 
-@Composable private fun UsageChart(site: Site, days: List<Long>, usage: List<JSONObject>) {
+@Composable internal fun UsageChart(site: Site, days: List<Long>, usage: List<JSONObject>) {
     var metric by rememberSaveable { mutableIntStateOf(0) }
     var selectedDay by rememberSaveable { mutableIntStateOf(-1) }
     val bars = remember(usage, metric) {
@@ -142,4 +136,12 @@ import java.util.Calendar
             }
         }
     }
+}
+
+internal fun recentDays(): List<Long> {
+    val calendar = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        add(Calendar.DATE, -6)
+    }
+    return List(7) { (calendar.timeInMillis / 1000).also { calendar.add(Calendar.DATE, 1) } }
 }

@@ -26,11 +26,14 @@ private const val REFRESH = "api/user/auth/refresh"
 private const val LOGOUT = "api/user/auth/logout"
 private const val MAX_BODY = 8L * 1024 * 1024
 private class Reply(val json: JSONObject, val cookie: String?)
-private class Access(val token: String, val expires: Long, val user: Account, val renewal: Renewal?)
+private class Access(val token: String, val expires: Long, @Volatile var user: Account, val renewal: Renewal?)
+private fun operationalGet(route: String) = route == "api/channel/test" || route == "api/channel/update_balance" ||
+    route.startsWith("api/channel/test/") || route.startsWith("api/channel/update_balance/") ||
+    (route.startsWith("api/channel/") && route.contains("/codex/usage"))
 private fun now() = System.currentTimeMillis() / 1000
 
 /** Prevent follow-ups (including HTTP 503 Retry-After: 0) from replaying a write. */
-private class JsonWrite(body: JSONObject) : RequestBody() {
+private class JsonWrite(body: Any) : RequestBody() {
     private val bytes = body.toString().toByteArray()
     override fun contentType() = "application/json; charset=utf-8".toMediaType()
     override fun contentLength() = bytes.size.toLong()
@@ -66,22 +69,56 @@ class Gateway(
 
     private suspend fun request(
         route: String, method: String = "GET", query: Map<String, String> = emptyMap(),
-        body: JSONObject? = null, token: String? = null, renewal: Renewal? = null,
+        body: JSONObject? = null, token: String? = null, renewal: Renewal? = null, proof: String? = null,
+        logSink: ((JSONObject) -> Unit)? = null,
     ): Reply {
         if (closed) throw CancellationException()
         val url = server.url(route, query)
-        val builder = Request.Builder().url(url).header("Accept", "application/json")
+        if (logSink != null) require(method == "GET" && route in listOf("api/log/export", "api/log/self/export"))
+        val accept = if (logSink == null) "application/json" else "application/x-ndjson, application/json"
+        val builder = Request.Builder().url(url).header("Accept", accept)
             .header("Cache-Control", "no-store").header("User-Agent", "NewApi/Android")
         if (token != null) builder.header("Authorization", "Bearer $token")
+        if (proof != null) {
+            require(when (method) {
+                "POST" -> route == "api/user/manage" || route == "api/user/" || route.matches(Regex("api/channel/[1-9][0-9]*/key"))
+                "PUT" -> route == "api/user/"
+                "DELETE" -> route.matches(Regex("api/user/[1-9][0-9]*/(2fa|reset_passkey|bindings/(email|github|discord|oidc|wechat|telegram|linuxdo)|oauth/bindings/[1-9][0-9]*)"))
+                else -> false
+            })
+            builder.header("X-Security-Proof", proof)
+        }
         if (renewal != null) {
             require(route == REFRESH || route == LOGOUT)
             builder.header("Origin", server.origin).header("X-Auth-Session", renewal.sid)
                 .header("Cookie", "new_api_refresh=${renewal.cookie}")
         }
-        val payload = if (method == "GET") null else JsonWrite(body ?: JSONObject())
-        val client = if (method == "GET") reads else http
+        val payload = when {
+            method == "GET" -> null
+            route == "api/plugin/task/marketplace/sources" && method == "PUT" -> JsonWrite(requireNotNull(body).getJSONArray("sources"))
+            else -> JsonWrite(body ?: JSONObject())
+        }
+        // Some legacy GETs perform billable tests or update server state. Even a 503 with
+        // Retry-After: 0 must never cause a second transmission of the same operation.
+        val client = when {
+            method != "GET" -> http
+            !operationalGet(route) -> reads
+            else -> {
+                var sent = false
+                http.newBuilder().addNetworkInterceptor { chain ->
+                    if (sent) throw IOException("Already sent")
+                    sent = true
+                    chain.proceed(chain.request())
+                }.build()
+            }
+        }
         val call = client.newCall(builder.method(method, payload).build())
-        call.timeout().timeout(if (route.startsWith("pg/")) 100 else 20, TimeUnit.SECONDS)
+        val timeout = when {
+            logSink != null -> 300L
+            route.startsWith("pg/") -> 100L
+            else -> 20L
+        }
+        call.timeout().timeout(timeout, TimeUnit.SECONDS)
         return suspendCancellableCoroutine { cont ->
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
@@ -93,17 +130,30 @@ class Gateway(
                         response.use {
                             when (it.code) {
                                 in 300..399 -> throw ApiError(Problem.REDIRECT)
-                                401 -> if (!route.startsWith("pg/")) throw ApiError(Problem.EXPIRED)
+                                401 -> when {
+                                    route.startsWith("api/verify") && personal -> throw ApiError(Problem.PERMISSION)
+                                    !route.startsWith("pg/") -> throw ApiError(Problem.EXPIRED)
+                                }
                                 403 -> throw ApiError(Problem.PERMISSION)
                                 429 -> throw ApiError(Problem.RATE)
                             }
                             val content = it.body ?: throw ApiError(Problem.RESPONSE)
+                            if (logSink != null && it.isSuccessful) {
+                                val receipt = readLogStream(content.source(), logSink)
+                                return@use Reply(receipt, null)
+                            }
                             if (content.contentLength() > MAX_BODY || content.source().request(MAX_BODY + 1)) throw ApiError(Problem.TOO_LARGE)
                             val json = JSONObject(content.string())
                             // The playground can also return a provider 401, independent of our login.
                             if (it.code == 401 && json.optString("code").startsWith("AUTH_")) throw ApiError(Problem.EXPIRED)
                             if (!it.isSuccessful || json.optBoolean("success", true).not() || json.has("error")) {
                                 if (route.startsWith("api/user/login")) throw ApiError(Problem.LOGIN)
+                                if (route == "api/verify" || body?.has("password") == true || (route == "api/channel/" && body?.has("key") == true) ||
+                                    route.startsWith("api/request_plugin/") || route == "api/channel/fetch_models" ||
+                                    route == "api/plugin/task" || route.endsWith("/dryrun") || route.startsWith("api/option/passkey/") ||
+                                    route.startsWith("api/deployments/") || body?.has("api_key") == true || (route == "api/option/" && method == "PUT") || route.startsWith("api/custom-oauth-provider/") ||
+                                    body?.has("header_override") == true || proof != null ||
+                                    body?.optJSONObject("channel")?.has("key") == true) throw ApiError(Problem.REQUEST)
                                 val detail = json.optJSONObject("error")?.optString("message") ?: json.optString("message")
                                 throw ApiError(Problem.REQUEST, detail.take(240))
                             }
@@ -210,20 +260,25 @@ class Gateway(
         Unit
     }
 
-    private suspend fun authorized(route: String, method: String = "GET", query: Map<String, String> = emptyMap(), body: JSONObject? = null): JSONObject {
+    internal suspend fun authorized(
+        route: String, method: String = "GET", query: Map<String, String> = emptyMap(), body: JSONObject? = null,
+        proof: String? = null, logSink: ((JSONObject) -> Unit)? = null, permitted: (Account) -> Boolean = { true },
+    ): JSONObject {
         val auth = validAccess()
+        if (!permitted(auth.user)) throw ApiError(Problem.PERMISSION)
         try {
-            return request(route, method, query, body, auth.token).json
+            return request(route, method, query, body, auth.token, proof = proof, logSink = logSink).json
         } catch (e: ApiError) {
             if (e.problem != Problem.EXPIRED) throw e
             // Never replay chat, key creation, or another write on a failed response.
-            if (method != "GET") {
+            if (method != "GET" || operationalGet(route)) {
                 if (access === auth) invalidate()
                 throw e
             }
             val fresh = validAccess(auth)
+            if (!permitted(fresh.user)) throw ApiError(Problem.PERMISSION)
             try {
-                return request(route, query = query, token = fresh.token).json
+                return request(route, query = query, token = fresh.token, logSink = logSink).json
             } catch (retry: ApiError) {
                 if (retry.problem == Problem.EXPIRED && access === fresh) invalidate()
                 throw retry
@@ -231,7 +286,15 @@ class Gateway(
         }
     }
 
-    suspend fun account() = Account(authorized("api/user/self").getJSONObject("data"))
+    suspend fun account(): Account {
+        val user = Account(authorized("api/user/self").getJSONObject("data"))
+        rotation.withLock {
+            val active = access ?: throw ApiError(Problem.EXPIRED)
+            if (active.user.id != user.id) throw ApiError(Problem.EXPIRED)
+            active.user = user
+        }
+        return user
+    }
     suspend fun usage(start: Long, end: Long): List<JSONObject> = authorized("api/data/self", query = mapOf(
         "start_timestamp" to start.toString(), "end_timestamp" to end.toString()
     )).optJSONArray("data").objects()
@@ -279,7 +342,7 @@ class Gateway(
 
 enum class CollectionKind(val route: String) {
     KEYS("api/token/"), LOGS("api/log/self"), TASKS("api/task/self"), AUDIT("api/audit/self"),
-    TOPUPS("api/user/topup/self"), CHANNELS("api/channel/"), USERS("api/user/")
+    TOPUPS("api/user/topup/self")
 }
 class Page(val items: List<JSONObject>, val total: Int)
 fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else List(length()) { getJSONObject(it) }
