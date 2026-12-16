@@ -272,7 +272,12 @@ func formatLogOtherJSON(value string, visibility logOtherVisibility, requestMode
 		}
 		// Self/token log APIs must not expose upstream routing, including in
 		// historical logs. Present the request model as the actual model instead.
-		if _, exists := values["upstream_model_name"]; exists {
+		if raw, exists := values["upstream_model_name"]; exists {
+			// A stream can fail after delivering billable output. Its diagnostics
+			// then live on the consume log, not in the error log's content.
+			if status, ok := values["stream_status"]; ok {
+				values["stream_status"] = formatUserStreamStatus(status, raw, requestModel)
+			}
 			encodedModel, err := common.Marshal(requestModel)
 			if err != nil {
 				return "{}"
@@ -317,4 +322,31 @@ func formatLogOtherJSON(value string, visibility logOtherVisibility, requestMode
 		return "{}"
 	}
 	return string(formatted)
+}
+
+func formatUserStreamStatus(raw, rawModel json.RawMessage, requestModel string) json.RawMessage {
+	var status map[string]json.RawMessage
+	if common.Unmarshal(raw, &status) != nil || (status["end_error"] == nil && status["errors"] == nil) {
+		return raw
+	}
+	var upstreamModel string
+	if common.Unmarshal(rawModel, &upstreamModel) != nil || upstreamModel == "" || upstreamModel == requestModel {
+		return raw
+	}
+	var endError string
+	if value := status["end_error"]; value != nil && common.Unmarshal(value, &endError) == nil && endError != "" {
+		status["end_error"], _ = common.Marshal(common.ModelErrorForClient(endError, requestModel, upstreamModel))
+	}
+	var messages []string
+	if value := status["errors"]; value != nil && common.Unmarshal(value, &messages) == nil && len(messages) > 0 {
+		for i, message := range messages {
+			messages[i] = common.ModelErrorForClient(message, requestModel, upstreamModel)
+		}
+		status["errors"], _ = common.Marshal(messages)
+	}
+	formatted, err := common.Marshal(status)
+	if err != nil {
+		return nil
+	}
+	return formatted
 }
