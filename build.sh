@@ -49,6 +49,9 @@ build_backend() {
   rm -f "${output}"
   (
     cd "${ROOT_DIR}"
+    # Let the selected Go toolchain locate its own compiler and standard library.
+    unset GOROOT
+    go version
     GOOS="${goos}" GOARCH="${goarch}" CGO_ENABLED=0 go build -trimpath -ldflags "${LDFLAGS}" -o "${output}" .
   )
 
