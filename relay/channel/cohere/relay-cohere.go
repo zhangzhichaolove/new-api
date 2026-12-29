@@ -79,12 +79,39 @@ func stopReasonCohere2OpenAI(reason string) string {
 	}
 }
 
+// Cohere reports the stop reason on the final stream frame or in its
+// nested response. An empty COMPLETE is a valid answer.
+func observeCohereOutcome(info *relaycommon.RelayInfo, reason string, result *CohereResponseResult) {
+	if result != nil {
+		info.Generation.HasOutput = info.Generation.HasOutput || result.Text != "" || result.Meta.BilledUnits.OutputTokens > 0
+		if reason == "" {
+			reason = result.FinishReason
+		}
+	}
+	switch reason {
+	case "ERROR", "ERROR_LIMIT", "TIMEOUT":
+		if info.StreamStatus == nil {
+			info.Generation.JSONUnfinished = true
+		} else {
+			info.StreamStatus.MarkFailed(reason, "", 0)
+		}
+	case "USER_CANCEL":
+		info.StreamStatus.MarkCancelled()
+	case "ERROR_TOXIC":
+		info.PerformanceBusinessRejection = true
+		info.StreamStatus.MarkCompleted()
+	default:
+		info.StreamStatus.MarkCompleted()
+	}
+}
+
 func cohereStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	responseId := helper.GetResponseID(c)
 	createdTime := common.GetTimestamp()
 	usage := &dto.Usage{}
 	responseText := ""
 	scanner := helper.NewStreamScanner(resp.Body)
+	defer helper.TrackGenerationStream(c, info, scanner)()
 	scanner.Split(func(data []byte, atEOF bool) (advance int, token []byte, err error) {
 		if atEOF && len(data) == 0 {
 			return 0, nil, nil
@@ -111,7 +138,7 @@ func cohereStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	}()
 	helper.SetEventStreamHeaders(c)
 	isFirst := true
-	c.Stream(func(w io.Writer) bool {
+	info.Generation.DownstreamStopped = c.Stream(func(w io.Writer) bool {
 		select {
 		case data := <-dataChan:
 			if isFirst {
@@ -120,10 +147,14 @@ func cohereStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			}
 			data = strings.TrimSuffix(data, "\r")
 			var cohereResp CohereResponse
-			err := common.Unmarshal([]byte(data), &cohereResp)
+			err := common.UnmarshalJsonStr(data, &cohereResp)
 			if err != nil {
 				common.SysLog(common.LogText("error unmarshalling stream response: %s", err.Error()))
 				return true
+			}
+			info.Generation.HasOutput = info.Generation.HasOutput || cohereResp.Text != ""
+			if cohereResp.IsFinished || cohereResp.EventType == "stream-end" {
+				observeCohereOutcome(info, cohereResp.FinishReason, cohereResp.Response)
 			}
 			var openaiResp dto.ChatCompletionsStreamResponse
 			openaiResp.Id = responseId
@@ -185,6 +216,7 @@ func cohereHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
+	observeCohereOutcome(info, cohereResp.FinishReason, &cohereResp)
 	usage := dto.Usage{}
 	usage.PromptTokens = cohereResp.Meta.BilledUnits.InputTokens
 	usage.CompletionTokens = cohereResp.Meta.BilledUnits.OutputTokens

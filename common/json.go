@@ -97,7 +97,12 @@ func Marshal(v any) ([]byte, error) {
 
 // ValidJson 校验数据是否为合法 JSON（替代 encoding/json 的 json.Valid）。
 func ValidJson(data []byte) bool {
-	return json.Valid(data)
+	return Valid(data)
+}
+
+// Valid reports whether data encodes a single JSON value using the host codec.
+func Valid(data []byte) bool {
+	return kitutil.Valid(data)
 }
 
 func IndentJson(data []byte) ([]byte, error) {

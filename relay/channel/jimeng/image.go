@@ -34,17 +34,26 @@ func responseJimeng2OpenAIImage(_ *gin.Context, response *ImageResponse, info *r
 		Created: info.StartTime.Unix(),
 	}
 
+	var base64s, urls int64
 	for _, base64Data := range response.Data.BinaryDataBase64 {
+		if base64Data != "" {
+			base64s++
+		}
 		imageResponse.Data = append(imageResponse.Data, dto.ImageData{
 			B64Json: base64Data,
 		})
 	}
 	for _, imageUrl := range response.Data.ImageUrls {
+		if imageUrl != "" {
+			urls++
+		}
 		imageResponse.Data = append(imageResponse.Data, dto.ImageData{
 			Url: imageUrl,
 		})
 	}
 
+	// A URL and a Base64 payload may describe the same generated image.
+	info.UpdateImageCount(max(urls, base64s))
 	return &imageResponse
 }
 
